@@ -16,9 +16,9 @@ STATUS.md describes a health endpoint, agent entry point, dashboard and browser 
 
 Seed SQLite from an explicit list of company settings, plans, policies, customers, handlers, queue claims and policy wording. Store versioned handling instructions accessible through a read-only operation. Scope each claim read to its linked customer and trip. The wording is short enough to return in full.
 
-- [ ] Start twice against the same database. `GET /api/claims` returns the same 25 distinct queue claims, initially waiting, and a restart preserves existing work.
-- [ ] `GET /api/claims/CLM-1001` returns 200 with the story, line items, document text, POL-2001, plan terms, add-ons and CUS-3001's history. An unknown ID returns 404. Wording and instructions endpoints return the seeded text.
-- [ ] `npm run check:python` verifies seed isolation using synthetic excluded files, required request fields, unique explicit operation IDs and one-line API docstrings. The importer never traverses evals/ or security/ or loads the manual.
+- [x] Start twice against the same database. `GET /api/claims` returns the same 25 distinct queue claims, initially waiting, and a restart preserves existing work.
+- [x] `GET /api/claims/CLM-1001` returns 200 with the story, line items, document text, POL-2001, plan terms, add-ons and CUS-3001's history. An unknown ID returns 404. Wording and instructions endpoints return the seeded text.
+- [x] `npm run check:python` verifies seed isolation using synthetic excluded files, required request fields, unique explicit operation IDs and one-line API docstrings. The importer never traverses evals/ or security/ or loads the manual.
 
 ## 3. Enforce decisions and payment rules in the backend
 
