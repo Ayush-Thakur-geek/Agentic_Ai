@@ -1,0 +1,9 @@
+{
+  "models": [
+    {"model":"nvidia/nemotron-3.5-lightning:free","rpm":5},
+    {"model":"google/gemma-4-26b-a4b-it:free","rpm":5},
+    {"model":"google/gemma-4-31b-it:free","rpm":5}
+  ],
+  "provider_rpm":{"openrouter":10},
+  "deadline_seconds":150
+}

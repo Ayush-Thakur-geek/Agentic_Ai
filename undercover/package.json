@@ -8,13 +8,14 @@
   "scripts": {
     "prepare": "lefthook install && playwright install chromium",
     "dev": "concurrently -k -n backend,dashboard npm:dev:backend npm:dev:dashboard",
-    "dev:backend": "uv run -m uvicorn backend.main:app --reload --reload-dir backend",
+    "dev:backend": "node root-command.mjs uv run -m uvicorn undercover.backend.main:app --reload --reload-dir undercover/backend --reload-dir undercover/agent",
     "dev:dashboard": "vite dashboard",
-    "format": "uv run ruff format && prettier --write -u dashboard e2e *.config.*",
+    "format": "node root-command.mjs uv run ruff format && prettier --write dashboard e2e *.config.*",
     "check": "npm run check:python && npm run check:ts && npm run e2e",
-    "check:python": "uv run ruff format --check && uv run ruff check && pyright && uv run pytest -q",
+    "check:python": "node root-command.mjs uv run ruff format --check && node root-command.mjs uv run ruff check && pyright --project ../pyproject.toml && node root-command.mjs uv run pytest -q",
     "check:ts": "prettier --check -u dashboard e2e *.config.* && eslint dashboard e2e *.config.* && tsc && vitest run --root dashboard --coverage",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "precommit": "npm run check:python && npm run check:ts"
   },
   "dependencies": {
     "react": "^19.3.0",
