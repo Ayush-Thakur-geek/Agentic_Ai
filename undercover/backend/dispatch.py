@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from uuid import uuid4
@@ -68,32 +69,36 @@ def reporting(path: Path):
     return router
 
 
+def recover_interrupted(db: sqlite3.Connection):
+    """Return unfinished runs to the retry queue when the single dispatcher starts."""
+    db.execute("""UPDATE claims SET status='waiting'
+        WHERE status='in_progress' AND id IN (SELECT claim_id FROM runs)
+        AND id NOT IN (SELECT claim_id FROM decisions)""")
+
+
 class Dispatcher:
     def __init__(self, app: FastAPI, path: Path, coordinator: Coordinator):
         self.path = path
         self.app = app
         self.coordinator = coordinator
+        self.batch: asyncio.Task | None = None
+        self.batch_entries: list[dict] = []
         self.tasks: dict[str, asyncio.Task] = {}
         self.workers = asyncio.Semaphore(coordinator.config.workers)
 
     async def execute(self, cid: str, thread: str):
-        try:
-            async with (
-                httpx.AsyncClient(
-                    transport=httpx.ASGITransport(app=self.app), base_url="http://pilot"
-                ) as api,
-            ):
-                report = (
-                    (await api.get("/api/model-leaderboard")).raise_for_status().json()
-                )
-                self.coordinator.rank = {
-                    r["model"]: i for i, r in enumerate(report["models"])
-                }
-                await self.coordinator.run(cid, thread, api)
-        finally:
-            self.tasks.pop(cid, None)
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=self.app), base_url="http://pilot"
+            ) as api,
+        ):
+            report = (await api.get("/api/model-leaderboard")).raise_for_status().json()
+            self.coordinator.rank = {
+                r["model"]: i for i, r in enumerate(report["models"])
+            }
+            await self.coordinator.run(cid, thread, api)
 
-    def submit(self, cid: str, requested_thread: str | None = None):
+    def reserve(self, cid: str, requested_thread: str | None = None):
         if not self.coordinator.config.models:
             raise HTTPException(
                 503, "Configure verified free models before starting a claim"
@@ -116,18 +121,76 @@ class Dispatcher:
                     db.execute("INSERT INTO runs VALUES (?,?)", (cid, thread))
                 except sqlite3.IntegrityError as exc:
                     raise HTTPException(409, "Thread already assigned") from exc
-        if cid not in self.tasks:
-            self.tasks[cid] = asyncio.create_task(self.process(cid, thread))
+        return thread
+
+    def submit(self, cid: str, requested_thread: str | None = None):
+        thread = self.reserve(cid, requested_thread)
+        self.launch(cid, thread)
         return {"thread_id": thread}
 
+    def launch(self, cid: str, thread: str):
+        if cid not in self.tasks:
+            self.tasks[cid] = asyncio.create_task(self.process(cid, thread))
+        return self.tasks[cid]
+
     async def process(self, cid, thread):
-        async with self.workers:
+        try:
+            async with self.workers:
+                with transaction(self.path, cid) as db:
+                    if claim_row(db, cid)["status"] == "waiting":
+                        change_status(db, cid, "in_progress")
+                await self.execute(cid, thread)
+        except (httpx.HTTPError, ValueError, sqlite3.Error) as exc:
+            logging.getLogger(__name__).exception("Claim processing failed for %s", cid)
+            with connect(self.path) as db:
+                db.execute(
+                    "INSERT INTO events(claim_id,kind,details) VALUES (?,'failed',?)",
+                    (cid, json.dumps({"message": type(exc).__name__})),
+                )
+        finally:
+            self.tasks.pop(cid, None)
             with transaction(self.path, cid) as db:
-                if claim_row(db, cid)["status"] == "waiting":
-                    change_status(db, cid, "in_progress")
-            await self.execute(cid, thread)
+                current = state(db, cid)
+                if not current["decision"]:
+                    change_status(db, cid, "waiting")
+        return bool(current["decision"])
+
+    def start_batch(self):
+        if self.batch and not self.batch.done():
+            return self.batch_entries
+        with connect(self.path) as db:
+            rows = db.execute("""SELECT c.id, EXISTS(
+                    SELECT 1 FROM events WHERE claim_id=c.id) AS attempted
+                FROM claims c WHERE c.status IN ('waiting','in_progress')
+                AND NOT EXISTS (SELECT 1 FROM decisions WHERE claim_id=c.id)
+                ORDER BY attempted DESC,c.id""").fetchall()
+        groups: dict[int, list] = {}
+        self.batch_entries = []
+        for row in rows:
+            cid = row["id"]
+            thread = self.reserve(cid)
+            groups.setdefault(row["attempted"], []).append((cid, thread))
+            self.batch_entries.append({"thread_id": thread})
+        self.batch = asyncio.create_task(self.drain(groups))
+        return self.batch_entries
+
+    async def drain(self, groups):
+        size = self.coordinator.config.workers
+        for entries in groups.values():
+            for offset in range(0, len(entries), size):
+                pending = []
+                for cid, thread in entries[offset : offset + size]:
+                    with connect(self.path) as db:
+                        if state(db, cid)["decision"]:
+                            continue
+                    pending.append(self.launch(cid, thread))
+                if not all(await asyncio.gather(*pending)):
+                    return
 
     async def close(self):
+        if self.batch and not self.batch.done():
+            self.batch.cancel()
+            await asyncio.gather(self.batch, return_exceptions=True)
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
@@ -155,13 +218,6 @@ class Dispatcher:
         @router.post("/queue/process", status_code=202, operation_id="process_queue")
         async def queue():
             """Distribute waiting claims to the worker pool."""
-            with connect(self.path) as db:
-                ids = [
-                    row[0]
-                    for row in db.execute(
-                        "SELECT id FROM claims WHERE status='waiting'"
-                    )
-                ]
-            return [self.submit(cid) for cid in ids]
+            return self.start_batch()
 
         return router

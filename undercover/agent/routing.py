@@ -38,7 +38,9 @@ class Capacity:
 
     def delay(self, m: Candidate) -> float:
         now = self.clock()
-        wait = max(0.0, self.cooldown[m.provider] - now)
+        wait = max(
+            0.0, self.cooldown[m.provider] - now, self.cooldown[self.key(m)] - now
+        )
         for key, limit in self.limits(m):
             window = self.windows[key]
             while window and window[0] <= now - 60:
@@ -73,7 +75,6 @@ class Capacity:
         finally:
             self.active[key] -= 1
 
-    def throttle(self, m: Candidate, seconds: float) -> None:
-        self.cooldown[m.provider] = max(
-            self.cooldown[m.provider], self.clock() + seconds
-        )
+    def throttle(self, m: Candidate, seconds: float, *, upstream: bool = False) -> None:
+        key = self.key(m) if upstream else m.provider
+        self.cooldown[key] = max(self.cooldown[key], self.clock() + seconds)

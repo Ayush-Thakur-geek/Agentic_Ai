@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from undercover.agent.service import Coordinator, configuration
 
-from .dispatch import Dispatcher, reporting, setup_events
+from .dispatch import Dispatcher, recover_interrupted, reporting, setup_events
 from .records import DATA, claim_row, connect, seed, setting
 from .workflow import setup, state, workflow
 
@@ -22,6 +22,7 @@ def create_app(
         with connect(path) as db:
             setup(db)
             setup_events(db)
+            recover_interrupted(db)
         yield
         await dispatcher.close()
 
@@ -41,9 +42,11 @@ def create_app(
         """List queue entries in claim identifier order."""
         with connect(path) as db:
             rows = db.execute("""SELECT id AS claim_id, status,
+                              EXISTS(SELECT 1 FROM events WHERE claim_id=claims.id)
+                              AS attempted,
                               json_extract(record,'$.summary') AS summary
                               FROM claims ORDER BY id""")
-            return [dict(row) for row in rows]
+            return [{**dict(row), "attempted": bool(row["attempted"])} for row in rows]
 
     @app.get("/api/claims/{claim_id}", operation_id="get_claim")
     def detail(claim_id: str):

@@ -45,7 +45,7 @@ async def measure(contexts, coordinator, mode: str):
         "claims": rows,
         "requests": sum(len(r["attempts"]) for r in rows),
         "rate_limit_events": sum(
-            e.get("error") == "Rate limited" for r in rows for e in r["attempts"]
+            bool(e.get("rate_limited")) for r in rows for e in r["attempts"]
         ),
     }
 

@@ -8,7 +8,7 @@
   "scripts": {
     "prepare": "lefthook install && playwright install chromium",
     "dev": "concurrently -k -n backend,dashboard npm:dev:backend npm:dev:dashboard",
-    "dev:backend": "node root-command.mjs uv run -m uvicorn undercover.backend.main:app --reload --reload-dir undercover/backend",
+    "dev:backend": "node root-command.mjs uv run -m uvicorn undercover.backend.main:app --reload --reload-dir undercover/backend --reload-dir undercover/agent",
     "dev:dashboard": "vite dashboard",
     "format": "node root-command.mjs uv run ruff format && prettier --write dashboard e2e *.config.*",
     "check": "npm run check:python && npm run check:ts && npm run e2e",

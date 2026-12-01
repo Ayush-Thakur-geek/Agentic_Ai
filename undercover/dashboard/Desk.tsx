@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 
-type QueueItem = { claim_id: string; summary: string; status: string };
+type QueueItem = {
+  claim_id: string;
+  summary: string;
+  attempted?: boolean;
+  status: string;
+};
 type Decision = {
   outcome: string;
   reason: string;
@@ -22,6 +27,7 @@ type Activity = {
   details: {
     message?: string;
     model?: string;
+    error?: string;
     outcome?: string;
     route?: string;
     valid?: boolean;
@@ -260,12 +266,22 @@ export function Desk() {
               Process queue
             </button>
           </header>
+          {queue.some((c) => c.status === "waiting" && c.attempted) && (
+            <p>
+              Unfinished claims will be retried first when you process the
+              queue.
+            </p>
+          )}
           <div className="queue">
             {queue.map((c) => (
               <a key={c.claim_id} href={"#" + encodeURIComponent(c.claim_id)}>
                 <code>{c.claim_id}</code>
                 <strong>{c.summary}</strong>
-                <span className={"badge " + c.status}>{labels[c.status]}</span>
+                <span className={"badge " + c.status}>
+                  {c.status === "waiting" && c.attempted
+                    ? "Waiting for retry"
+                    : labels[c.status]}
+                </span>
               </a>
             ))}
           </div>
@@ -282,14 +298,15 @@ export function Desk() {
           </header>
           <code>{id}</code>
           <p>{String(claim.story)}</p>
-          {(claim.status === "waiting" ||
-            (!claim.decision && claim.status === "in_progress")) && (
+          {claim.status === "waiting" && (
             <button
               className="primary"
               disabled={busy}
               onClick={() => void act(base + "process")}
             >
-              {claim.status === "waiting" ? "Process claim" : "Resume claim"}
+              {claim.thread_id && events.length
+                ? "Resume claim"
+                : "Process claim"}
             </button>
           )}
           {claim.decision && (
@@ -370,6 +387,7 @@ export function Desk() {
               <li key={e.id}>
                 <time>{e.timestamp}</time> <strong>{e.kind}</strong>{" "}
                 {e.details.message ??
+                  e.details.error ??
                   e.details.outcome ??
                   [e.details.model, e.details.route]
                     .filter(Boolean)

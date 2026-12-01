@@ -266,3 +266,102 @@ def test_thread_entry_reuses_dispatcher(tmp_path: Path):
             ).status_code == 409
 
     asyncio.run(check())
+
+
+def test_failed_batch_pauses_then_resumes_old_claim_first(tmp_path: Path):
+    cfg = settings()
+    cfg.workers = 1
+    cfg.models = cfg.models[:1]
+    calls = []
+
+    async def assessor(_model, evidence, *_):
+        calls.append(evidence["claim_id"])
+        if len(calls) == 1:
+            raise ValueError("Invalid proposal")
+        return Proposal(
+            outcome="refer",
+            section="Trip Delay",
+            reason="A receipt is missing. Request it.",
+        )
+
+    path = tmp_path / "resume.db"
+    app = create_app(path, coordinator=Coordinator(cfg, assessor))
+
+    async def check():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as api,
+        ):
+            with connect(path) as db:
+                db.execute("UPDATE claims SET status='decided' WHERE id > 'CLM-1002'")
+            url = "/api/claims/CLM-1002"
+            await api.post(url + "/process")
+            for _ in range(100):
+                if calls and (await api.get(url)).json()["status"] == "waiting":
+                    break
+                await asyncio.sleep(0.01)
+            thread = (await api.get(url)).json()["thread_id"]
+            calls.clear()
+            await api.post("/api/queue/process")
+            for _ in range(100):
+                if calls and (await api.get(url)).json()["status"] == "waiting":
+                    break
+                await asyncio.sleep(0.01)
+            assert calls == ["CLM-1002"]
+            await api.post("/api/queue/process")
+            for _ in range(100):
+                if (await api.get("/api/claims/CLM-1001")).json()[
+                    "status"
+                ] == "decided":
+                    break
+                await asyncio.sleep(0.01)
+            assert calls == ["CLM-1002", "CLM-1002", "CLM-1001"]
+            recovered = (await api.get(url)).json()
+            assert recovered["thread_id"] == thread
+            assert recovered["decision"]["section"] == SECTION
+
+    asyncio.run(check())
+
+
+def test_upstream_429_falls_back_to_another_model_on_the_same_account():
+    cfg = settings()
+    cfg.deadline_seconds = 1
+    calls = []
+
+    async def assessor(m, *_):
+        calls.append(m.model)
+        if m.model == "a":
+            response = httpx2.Response(
+                429,
+                headers={"retry-after": "60"},
+                request=httpx2.Request("POST", "https://test"),
+            )
+            raise RateLimitError(
+                "Busy",
+                response=response,
+                body={
+                    "metadata": {
+                        "provider_name": "test host",
+                        "raw": "Rate limited upstream",
+                    }
+                },
+            )
+        return Proposal(
+            outcome="refer",
+            reason="The record is incomplete. Request a receipt.",
+            section=SECTION,
+        )
+
+    async def event(*_):
+        pass
+
+    coordinator = Coordinator(cfg, assessor)
+    result = asyncio.run(
+        coordinator.select({"claim_id": "sample"}, "", "## " + SECTION, event)
+    )
+    assert result[0] == "refer"
+    assert calls == ["a", "b"]
+    assert coordinator.capacity.delay(cfg.models[0]) > 0
+    assert coordinator.capacity.delay(cfg.models[1]) == 0

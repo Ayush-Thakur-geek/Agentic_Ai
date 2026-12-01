@@ -32,9 +32,16 @@ def cents(amount: object) -> int:
 
 
 def operation(proposal: Proposal, evidence: dict, wording: str):
-    if f"## {proposal.section}" not in wording.splitlines():
+    citation = proposal.section.removeprefix("## ").strip().casefold()
+    matches = [
+        line[3:]
+        for line in wording.splitlines()
+        if line.startswith("## ")
+        and citation in {line[3:].casefold(), line[3:].partition(". ")[2].casefold()}
+    ]
+    if not citation or len(matches) != 1:
         raise ValueError("Unsupported citation")
-    body = {"reason": proposal.reason, "section": proposal.section}
+    body = {"reason": proposal.reason, "section": matches[0]}
     if proposal.outcome != "approve":
         return proposal.outcome, body
     plan = evidence["plan"]
@@ -105,4 +112,8 @@ async def assess(
     output = await agent.ainvoke(
         {"messages": [{"role": "user", "content": json.dumps(evidence)}]}
     )
-    return Proposal.model_validate_json(output["messages"][-1].text)
+    response = output["messages"][-1].text.strip()
+    lines = response.splitlines()
+    if lines and lines[0].lower() in {"```json", "```"} and lines[-1] == "```":
+        response = "\n".join(lines[1:-1])
+    return Proposal.model_validate_json(response)

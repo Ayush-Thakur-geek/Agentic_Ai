@@ -96,8 +96,20 @@ class Coordinator:
             result = operation(proposal, evidence, wording)
         except RateLimitError as exc:
             retry = exc.response.headers.get("retry-after", "60")
-            self.capacity.throttle(m, float(retry) if retry.isdecimal() else 60)
-            details["error"] = "Rate limited"
+            error = exc.body if isinstance(exc.body, dict) else {}
+            metadata = error.get("metadata") or {}
+            upstream = bool(metadata.get("provider_name")) and (
+                "upstream" in str(metadata.get("raw", "")).lower()
+                or str(metadata.get("provider_code")) == "429"
+            )
+            seconds = float(retry) if retry.isdecimal() else 60
+            self.capacity.throttle(m, seconds, upstream=upstream)
+            details["error"] = (
+                f"Upstream model rate limited for {seconds:g}s"
+                if upstream
+                else f"Provider rate limited for {seconds:g}s"
+            )
+            details["rate_limited"] = True
         except (ValueError, APIError, httpx.HTTPError, TimeoutError, KeyError) as exc:
             details["error"] = type(exc).__name__
         else:
@@ -128,8 +140,12 @@ class Coordinator:
             )
 
         async with asyncio.timeout(self.config.deadline_seconds):
-            for index, m in enumerate(models):
-                result = await call(m, "initial" if index == 0 else "fallback")
+            remaining = models.copy()
+            while remaining:
+                route = "initial" if len(remaining) == len(models) else "fallback"
+                m = min(remaining, key=self.capacity.delay)
+                remaining.remove(m)
+                result = await call(m, route)
                 if result:
                     break
             else:
