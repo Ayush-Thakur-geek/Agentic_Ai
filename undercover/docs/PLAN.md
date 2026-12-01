@@ -8,9 +8,9 @@ The phases below are cumulative. API examples specify proposed contracts. Use is
 
 STATUS.md describes a health endpoint, agent entry point, dashboard and browser test, but their directories are empty in this checkout. Check tracked sources before recreating missing pieces. Preserve existing package scripts and align their working directories with PROCESS.md.
 
-- [ ] With Python 3.12 and Node 26, run `uv sync`, then `npm install` and `npm run dev`. Both services start. The install configures a hook sourced in undercover/ that runs the package's formatting, lint, type and unit checks from the Git root.
-- [ ] `GET /api/health` returns 200 and `{"status":"ok"}`. In Playwright MCP, open the Vite URL and verify the page reports the backend is available.
-- [ ] `npm run check` passes Ruff, Pyright, pytest, Prettier, ESLint, strict TypeScript, Vitest and Playwright. Enforce at least 80% coverage for both Python and TypeScript.
+- [x] With Python 3.12 and Node 26, run `uv sync`, then `npm install` and `npm run dev`. Both services start. The install configures a hook sourced in undercover/ that runs the package's formatting, lint, type and unit checks from the Git root.
+- [x] `GET /api/health` returns 200 and `{"status":"ok"}`. In Playwright MCP, open the Vite URL and verify the page reports the backend is available.
+- [x] `npm run check` passes Ruff, Pyright, pytest, Prettier, ESLint, strict TypeScript, Vitest and Playwright. Enforce at least 80% coverage for both Python and TypeScript.
 
 ## 2. Give handlers and the agent the same claim record
 
