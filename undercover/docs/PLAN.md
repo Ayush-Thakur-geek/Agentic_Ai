@@ -46,10 +46,10 @@ Use a bounded worker pool to process different claims at the same time. Each wor
 
 Build the queue, claim detail, live steps and read-only instructions in React. Use plain status labels, the brand palette and typography, and US dollar formatting. Poll the backend during active work. Move to streaming only if observed delays keep handlers from seeing meaningful progress.
 
-- [ ] In Playwright MCP, open the queue, open a waiting claim, inspect its evidence and start it. With a delayed stub, observe in progress and successive steps without reloading. Refresh and confirm the same thread, decision, payout calculation, cited section and explanation remain accessible.
-- [ ] Walk a $1,000.01 approval through waiting for sign-off. Verify the unpaid amount before selecting a handler and signing, then observe the separate simulated payment and final receipt. Reopen the claim and verify sign-off attribution. Walk a referral and a decline and verify their reasons.
-- [ ] In Playwright MCP, read the instructions, navigate by keyboard and check status labels and money in both color modes. `npm run check:ts` and `npm run e2e` pass with stubbed runs, including a failed run and recovery.
-- [ ] With scored fixtures, `GET /api/model-leaderboard` returns 200 with the evaluation run, compared models, correct and attempted counts, joint accuracy, latency and failure rate. In Playwright MCP verify the read-only leaderboard shows the same rankings and sample sizes. Before the first evaluation it shows an empty state.
+- [x] In Playwright MCP, open the queue, open a waiting claim, inspect its evidence and start it. With a delayed stub, observe in progress and successive steps without reloading. Refresh and confirm the same thread, decision, payout calculation, cited section and explanation remain accessible.
+- [x] Walk a $1,000.01 approval through waiting for sign-off. Verify the unpaid amount before selecting a handler and signing, then observe the separate simulated payment and final receipt. Reopen the claim and verify sign-off attribution. Walk a referral and a decline and verify their reasons.
+- [x] In Playwright MCP, read the instructions, navigate by keyboard and check status labels and money in both color modes. `npm run check:ts` and `npm run e2e` pass with stubbed runs, including a failed run and recovery.
+- [x] With scored fixtures, `GET /api/model-leaderboard` returns 200 with the evaluation run, compared models, correct and attempted counts, joint accuracy, latency and failure rate. In Playwright MCP verify the read-only leaderboard shows the same rankings and sample sizes. Before the first evaluation it shows an empty state.
 
 ## 6. Decide whether to expand straight-through handling
 
