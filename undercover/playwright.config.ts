@@ -4,7 +4,7 @@ export default defineConfig({
   use: { baseURL: "http://127.0.0.1:5173" },
   webServer: {
     command: "npm run dev",
-    url: "http://127.0.0.1:5173",
+    url: "http://127.0.0.1:5173/api/health",
     reuseExistingServer: false,
   },
 });

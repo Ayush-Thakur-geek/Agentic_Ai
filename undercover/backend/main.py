@@ -6,19 +6,29 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from undercover.agent.service import Coordinator, configuration
+
+from .dispatch import Dispatcher, reporting, setup_events
 from .records import DATA, claim_row, connect, seed, setting
 from .workflow import setup, state, workflow
 
 
-def create_app(path: Path, directory: Path = DATA) -> FastAPI:
+def create_app(
+    path: Path, directory: Path = DATA, coordinator: Coordinator | None = None
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         seed(path, directory)
         with connect(path) as db:
             setup(db)
+            setup_events(db)
         yield
+        await dispatcher.close()
 
     app = FastAPI(title="UnderCover", lifespan=lifespan)
+    dispatcher = Dispatcher(app, path, coordinator or Coordinator(configuration()))
+    app.include_router(dispatcher.routes())
+    app.include_router(reporting(path))
     app.include_router(workflow(path))
 
     @app.get("/api/health", operation_id="get_health")

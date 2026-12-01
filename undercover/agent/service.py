@@ -1,11 +1,183 @@
+import asyncio
+import hashlib
 import os
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from time import monotonic
 
 import httpx
+from dotenv import load_dotenv
+from openai import APIError, RateLimitError
+
+from .assessment import Proposal, assess, operation
+from .routing import Candidate, Capacity, Routing
+
+Assess = Callable[[Candidate, dict, str, str], Awaitable[Proposal]]
 
 
-def run(claim_id: str, thread_id: str) -> dict[str, str]:
-    """Check service availability for the requested claim conversation."""
-    base = os.getenv("UNDERCOVER_API_URL", "http://127.0.0.1:8000")
-    response = httpx.get(f"{base}/api/health", timeout=5)
-    response.raise_for_status()
-    return {"claim_id": claim_id, "thread_id": thread_id, **response.json()}
+def configuration() -> Routing:
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    raw = os.getenv("UNDERCOVER_ROUTING")
+    if raw is None:
+        raw = Path(__file__).with_name("models.json").read_text()
+    return Routing.model_validate_json(raw)
+
+
+class Coordinator:
+    def __init__(self, config: Routing, assessor: Assess = assess):
+        self.config = config
+        self.capacity = Capacity(config)
+        self.assessor = assessor
+        self.rank: dict[str, int] = {}
+
+    async def run(self, claim_id: str, thread_id: str, api: httpx.AsyncClient):
+        url = "/api/claims/" + claim_id
+
+        async def event(kind: str, details: dict):
+            result = await api.post(
+                url + "/events",
+                json={"thread_id": thread_id, "kind": kind, "details": details},
+            )
+            result.raise_for_status()
+
+        evidence = (await api.get(url)).raise_for_status().json()
+        if evidence.pop("thread_id") != thread_id:
+            raise ValueError("Thread does not own this claim")
+        status = evidence.pop("status")
+        decision = evidence.pop("decision")
+        evidence.pop("receipt")
+        evidence.pop("signature")
+        if decision:
+            if decision["outcome"] == "approve" and status == "in_progress":
+                await self.pay(api, url, decision, event)
+            return
+        instructions = (await api.get("/api/instructions")).raise_for_status().json()
+        wording = (await api.get("/api/wording")).raise_for_status().json()["text"]
+        await event("read", {"message": "Read claim evidence and policy wording"})
+        try:
+            action = await self.select(evidence, instructions["text"], wording, event)
+        except (TimeoutError, ValueError) as exc:
+            await event("failed", {"message": str(exc) or "Model deadline expired"})
+            return
+        outcome, body = action
+        result = (
+            (await api.post(url + "/" + outcome, json=body)).raise_for_status().json()
+        )
+        await event("decision", {"outcome": outcome, "section": body["section"]})
+        if outcome == "approve" and result["status"] == "in_progress":
+            await self.pay(api, url, body, event)
+
+    @staticmethod
+    async def pay(api, url, decision, event):
+        receipt = (
+            (
+                await api.post(
+                    url + "/payment", json={"amount_cents": decision["amount_cents"]}
+                )
+            )
+            .raise_for_status()
+            .json()
+        )
+        await event("payment", receipt)
+
+    async def attempt(self, m, context, event, route):
+        evidence, instructions, wording = context
+        started = monotonic()
+        details = {"model": m.model, "provider": m.provider, "route": route}
+        try:
+            async with (
+                self.capacity.acquire(m),
+                asyncio.timeout(
+                    self.config.deadline_seconds / max(2, len(self.config.models))
+                ),
+            ):
+                proposal = await self.assessor(m, evidence, instructions, wording)
+            details["proposal"] = proposal.model_dump()
+            result = operation(proposal, evidence, wording)
+        except RateLimitError as exc:
+            retry = exc.response.headers.get("retry-after", "60")
+            self.capacity.throttle(m, float(retry) if retry.isdecimal() else 60)
+            details["error"] = "Rate limited"
+        except (ValueError, APIError, httpx.HTTPError, TimeoutError, KeyError) as exc:
+            details["error"] = type(exc).__name__
+        else:
+            await event(
+                "assessment",
+                {**details, "valid": True, "seconds": monotonic() - started},
+            )
+            return proposal, result
+        await event(
+            "assessment", {**details, "valid": False, "seconds": monotonic() - started}
+        )
+        return None
+
+    async def select(self, evidence, instructions, wording, event):
+        models = sorted(
+            self.config.models,
+            key=lambda m: (
+                self.capacity.delay(m),
+                self.rank.get(self.capacity.key(m), len(self.rank)),
+            ),
+        )
+        if not models:
+            raise ValueError("Configure verified free models to process claims")
+
+        async def call(m, route):
+            return await self.attempt(
+                m, (evidence, instructions, wording), event, route
+            )
+
+        async with asyncio.timeout(self.config.deadline_seconds):
+            for index, m in enumerate(models):
+                result = await call(m, "initial" if index == 0 else "fallback")
+                if result:
+                    break
+            else:
+                raise ValueError("No valid proposal before the deadline")
+            proposal, action = result
+            if proposal.conflicting_evidence or proposal.competing_clauses:
+                return await self.review(models, call, action)
+            sample = self.config.shadow_every
+            bucket = int.from_bytes(
+                hashlib.sha256(evidence["claim_id"].encode()).digest()[:4]
+            )
+            if sample and len(models) > 1 and bucket % sample == 0:
+                second = next(candidate for candidate in models if candidate != m)
+                try:
+                    async with asyncio.timeout(self.config.deadline_seconds / 4):
+                        await call(second, "sample")
+                except TimeoutError:
+                    await event("sample", {"message": "Sample deadline expired"})
+            return action
+
+    async def review(self, models, call, first):
+        section = first[1]["section"]
+        reference = {
+            "reason": "The evidence requires independent review. "
+            "A handler must resolve the coverage or payment decision.",
+            "section": section,
+        }
+        if len(models) <= 1:
+            return "refer", reference
+        ranked = sorted(
+            models, key=lambda m: self.rank.get(self.capacity.key(m), len(self.rank))
+        )
+        try:
+            async with asyncio.timeout(self.config.deadline_seconds / 2):
+                pair = await asyncio.gather(*(call(m, "review") for m in ranked[:2]))
+        except TimeoutError:
+            return "refer", reference
+        if not all(pair):
+            return "refer", reference
+        actions = [first, *(r[1] for r in pair if r)]
+        if len({(o, b.get("amount_cents")) for o, b in actions}) != 1:
+            return "refer", reference
+        return actions[1]
+
+
+async def run(claim_id: str, thread_id: str):
+    """Process a claim on the configured backend API."""
+    async with httpx.AsyncClient(
+        base_url=os.getenv("UNDERCOVER_API_URL", "http://127.0.0.1:8000")
+    ) as api:
+        return await Coordinator(configuration()).run(claim_id, thread_id, api)
