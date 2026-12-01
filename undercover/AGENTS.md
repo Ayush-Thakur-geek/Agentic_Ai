@@ -37,8 +37,8 @@ IMPORTANT: before you plan, build or change anything in the product, or answer q
 
 - `undercover/docs/`: the main documentation for the product build
 - `undercover/backend/`, `undercover/agent/`, `undercover/dashboard/` and `undercover/e2e/`: the product
-- `undercover/context/`: data governance's files, which become UnderCover's context layer on Week 3 Day 3
-- `undercover/runtime/` and `undercover/agentcore/`: the platform team's files for AgentCore Runtime, from Week 3 Day 4
+- `undercover/context/`: data governance's files, which become UnderCover's context layer
+- `undercover/runtime/` and `undercover/agentcore/`: the platform team's files for AgentCore Runtime
 - `undercover/data/`: UnderCover's business data
 - `undercover/guides/`: guides to the command line, git, Python and other foundations
 - `undercover/setup/`: the setup notebook, the installation steps, the course guide and the git guide
