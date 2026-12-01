@@ -93,7 +93,7 @@ class Dispatcher:
         finally:
             self.tasks.pop(cid, None)
 
-    def submit(self, cid: str):
+    def submit(self, cid: str, requested_thread: str | None = None):
         if not self.coordinator.config.models:
             raise HTTPException(
                 503, "Configure verified free models before starting a claim"
@@ -105,9 +105,17 @@ class Dispatcher:
                 raise HTTPException(
                     409, "Claim is already settled or waiting for sign-off"
                 )
-            thread = current["thread_id"] or str(uuid4())
+            if requested_thread and current["thread_id"] not in (
+                None,
+                requested_thread,
+            ):
+                raise HTTPException(409, "Claim belongs to a different thread")
+            thread = current["thread_id"] or requested_thread or str(uuid4())
             if not current["thread_id"]:
-                db.execute("INSERT INTO runs VALUES (?,?)", (cid, thread))
+                try:
+                    db.execute("INSERT INTO runs VALUES (?,?)", (cid, thread))
+                except sqlite3.IntegrityError as exc:
+                    raise HTTPException(409, "Thread already assigned") from exc
         if cid not in self.tasks:
             self.tasks[cid] = asyncio.create_task(self.process(cid, thread))
         return {"thread_id": thread}
@@ -115,7 +123,8 @@ class Dispatcher:
     async def process(self, cid, thread):
         async with self.workers:
             with transaction(self.path, cid) as db:
-                change_status(db, cid, "in_progress")
+                if claim_row(db, cid)["status"] == "waiting":
+                    change_status(db, cid, "in_progress")
             await self.execute(cid, thread)
 
     async def close(self):
@@ -133,6 +142,15 @@ class Dispatcher:
         async def process(claim_id: str):
             """Start or resume the agent for one claim."""
             return self.submit(claim_id)
+
+        @router.post(
+            "/claims/{claim_id}/threads/{thread_id}/process",
+            status_code=202,
+            operation_id="process_claim_thread",
+        )
+        async def threaded(claim_id: str, thread_id: str):
+            """Dispatch a claim with its caller-supplied conversation identifier."""
+            return self.submit(claim_id, thread_id)
 
         @router.post("/queue/process", status_code=202, operation_id="process_queue")
         async def queue():

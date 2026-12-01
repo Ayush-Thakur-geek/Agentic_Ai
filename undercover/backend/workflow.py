@@ -107,7 +107,10 @@ def workflow(path: Path) -> APIRouter:
     def start(claim_id: str):
         """Acquire a waiting claim for processing."""
         with transaction(path, claim_id) as db:
-            if claim_row(db, claim_id)["status"] != "waiting":
+            if (
+                state(db, claim_id)["thread_id"]
+                or claim_row(db, claim_id)["status"] != "waiting"
+            ):
                 raise HTTPException(409, "Claim already started")
             thread_id = str(uuid4())
             db.execute("INSERT INTO runs VALUES (?,?)", (claim_id, thread_id))

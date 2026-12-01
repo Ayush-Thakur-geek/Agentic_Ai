@@ -180,4 +180,5 @@ async def run(claim_id: str, thread_id: str):
     async with httpx.AsyncClient(
         base_url=os.getenv("UNDERCOVER_API_URL", "http://127.0.0.1:8000")
     ) as api:
-        return await Coordinator(configuration()).run(claim_id, thread_id, api)
+        response = await api.post(f"/api/claims/{claim_id}/threads/{thread_id}/process")
+        return response.raise_for_status().json()

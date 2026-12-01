@@ -4,13 +4,17 @@ from pathlib import Path
 import httpx
 import httpx2
 import pytest
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage
 from openai import RateLimitError
 from pydantic import ValidationError
 
+from undercover.agent import assessment
 from undercover.agent.assessment import Expense, Proposal, operation
 from undercover.agent.routing import Candidate, Capacity, Routing
 from undercover.agent.service import Coordinator
 from undercover.backend.main import create_app
+from undercover.backend.records import connect
 
 SECTION = "3. Trip Delay"
 
@@ -51,7 +55,8 @@ def test_pool(tmp_path: Path) -> None:
         assert SECTION in wording
         calls.append(claim["claim_id"])
         active.add(model.model)
-        peak.update(active) if len(active) == 3 else None
+        if len(active) == 3:
+            peak.update(active)
         await asyncio.sleep(0.1)
         active.remove(model.model)
         return Proposal(
@@ -72,10 +77,14 @@ def test_pool(tmp_path: Path) -> None:
             ) as api,
         ):
             urls = [f"/api/claims/CLM-{i}" for i in range(1001, 1007)]
-            for url in urls:
-                assert (await api.post(url + "/process")).status_code == 202
+            with connect(tmp_path / "test.db") as db:
+                db.execute("UPDATE claims SET status='decided' WHERE id > 'CLM-1006'")
+            submitted = await api.post("/api/queue/process")
+            assert submitted.status_code == 202
+            assert len(submitted.json()) == 6
             for _ in range(300):
-                if (await api.get(urls[-1])).json()["status"] == "decided":
+                queue = (await api.get("/api/claims")).json()
+                if all(row["status"] == "decided" for row in queue):
                     break
                 await asyncio.sleep(0.02)
             assert len(set(calls)) == len(calls) == 6
@@ -207,3 +216,53 @@ def test_provider_outage_and_rate_limit_fallback() -> None:
     )
     assert result[0] == "refer"
     assert coordinator.capacity.delay(cfg.models[0]) > 0
+
+
+def test_langchain_entry_reads_structured_response(monkeypatch: pytest.MonkeyPatch):
+    proposal = Proposal(
+        outcome="refer", reason="A receipt is missing. Request it.", section=SECTION
+    )
+    stub = FakeMessagesListChatModel(
+        responses=[AIMessage(content=proposal.model_dump_json())]
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr(assessment, "ChatOpenAI", lambda **_: stub)
+    actual = asyncio.run(
+        assessment.assess(
+            settings().models[0], {"story": "Flight delayed"}, "Use evidence", SECTION
+        )
+    )
+    assert actual == proposal
+
+
+def test_thread_entry_reuses_dispatcher(tmp_path: Path):
+    async def assessor(*_):
+        await asyncio.sleep(0.2)
+        return Proposal(
+            outcome="refer",
+            reason="A document is missing. Request it.",
+            section=SECTION,
+        )
+
+    app = create_app(
+        tmp_path / "thread.db", coordinator=Coordinator(settings(), assessor)
+    )
+
+    async def check():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as api,
+        ):
+            url = "/api/claims/CLM-1001"
+            path = url + "/threads/thread-1/process"
+            assert (await api.post(path)).json() == {"thread_id": "thread-1"}
+            assert (await api.post(path)).status_code == 202
+            assert (await api.post(url + "/start")).status_code == 409
+            assert (await api.post(url + "/threads/other/process")).status_code == 409
+            assert (
+                await api.post("/api/claims/CLM-1002/threads/thread-1/process")
+            ).status_code == 409
+
+    asyncio.run(check())
