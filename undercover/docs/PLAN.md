@@ -24,9 +24,9 @@ Seed SQLite from an explicit list of company settings, plans, policies, customer
 
 Persist outcome separately from queue status. Starting work moves waiting to in progress. Declines and referrals finish the agent's work as decided, with the referral reason visible. An approval records the amount and calculation. Above the company limit it moves to waiting for sign-off. Payment is a separate transactional operation, with one simulated ledger entry per claim and amounts compared in integer cents.
 
-- [ ] On a started fixture, POST to its /decision operation with outcome approve, payout, calculation, two or three sentences of reasons and a wording section. For $1,000.01 the response shows approve and waiting for sign-off, and the ledger is empty. Use separate operation schemas for outcomes with different required fields.
-- [ ] `POST /api/claims/{id}/payment` with `{"amount_cents":100001}` returns 409 before sign-off, including when called directly. Handler-only `POST /api/claims/{id}/sign-off` with the handler ID records who signed for that amount. The same payment now succeeds and the claim is decided. Exclude sign-off from all agent tools.
-- [ ] `npm run check:python` exercises $999.99, $1,000.00 and $1,000.01, mismatched amounts, declined and referred claims, competing starts, concurrent payments and retry after a lost response. The two lower amounts can be paid directly after approval. Repeated identical payments return the existing receipt. Conflicts leave the ledger and decision intact.
+- [x] On a started fixture, POST to its /approve operation, payout, calculation, two or three sentences of reasons and a wording section. For $1,000.01 the response shows approve and waiting for sign-off, and the ledger is empty. Use separate operation schemas for outcomes with different required fields.
+- [x] `POST /api/claims/{id}/payment` with `{"amount_cents":100001}` returns 409 before sign-off, including when called directly. Handler-only `POST /api/claims/{id}/sign-off` with the handler ID records who signed for that amount. The same payment now succeeds and the claim is decided. Exclude sign-off from all agent tools.
+- [x] `npm run check:python` exercises $999.99, $1,000.00 and $1,000.01, mismatched amounts, declined and referred claims, competing starts, concurrent payments and retry after a lost response. The two lower amounts can be paid directly after approval. Repeated identical payments return the existing receipt. Conflicts leave the ledger and decision intact.
 
 ## 4. Distribute claims across models within provider quotas
 

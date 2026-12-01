@@ -7,15 +7,19 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from .records import DATA, claim_row, connect, seed, setting
+from .workflow import setup, state, workflow
 
 
 def create_app(path: Path, directory: Path = DATA) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         seed(path, directory)
+        with connect(path) as db:
+            setup(db)
         yield
 
     app = FastAPI(title="UnderCover", lifespan=lifespan)
+    app.include_router(workflow(path))
 
     @app.get("/api/health", operation_id="get_health")
     def health() -> dict[str, str]:
@@ -36,7 +40,11 @@ def create_app(path: Path, directory: Path = DATA) -> FastAPI:
         """Read the evidence and workflow state for one claim."""
         with connect(path) as db:
             row = claim_row(db, claim_id)
-            return {**json.loads(row["record"]), "status": row["status"]}
+            return {
+                **json.loads(row["record"]),
+                "status": row["status"],
+                **state(db, claim_id),
+            }
 
     @app.get("/api/wording", operation_id="get_wording")
     def wording():
