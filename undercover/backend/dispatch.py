@@ -27,6 +27,7 @@ def setup_events(db: sqlite3.Connection):
             timestamp TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
             kind TEXT, details TEXT);
         CREATE TABLE IF NOT EXISTS leaderboard (id INTEGER PRIMARY KEY, report TEXT);
+        CREATE TABLE IF NOT EXISTS model_health (id TEXT PRIMARY KEY, record TEXT);
     """)
 
 
@@ -135,7 +136,9 @@ class Dispatcher:
 
     async def process(self, cid, thread):
         try:
+            await self.coordinator.health.wait_ready()
             async with self.workers:
+                await self.coordinator.health.wait_ready()
                 with transaction(self.path, cid) as db:
                     if claim_row(db, cid)["status"] == "waiting":
                         change_status(db, cid, "in_progress")
@@ -171,6 +174,8 @@ class Dispatcher:
             thread = self.reserve(cid)
             groups.setdefault(row["attempted"], []).append((cid, thread))
             self.batch_entries.append({"thread_id": thread})
+        if rows and not self.tasks:
+            self.coordinator.health.prepare_batch()
         self.batch = asyncio.create_task(self.drain(groups))
         return self.batch_entries
 
@@ -178,14 +183,27 @@ class Dispatcher:
         size = self.coordinator.config.workers
         for entries in groups.values():
             for offset in range(0, len(entries), size):
-                pending = []
-                for cid, thread in entries[offset : offset + size]:
-                    with connect(self.path) as db:
-                        if state(db, cid)["decision"]:
-                            continue
-                    pending.append(self.launch(cid, thread))
-                if not all(await asyncio.gather(*pending)):
+                if not await self.drain_group(entries[offset : offset + size]):
                     return
+
+    async def drain_group(self, entries):
+        ready_retries = 0
+        while True:
+            pending = []
+            for cid, thread in entries:
+                with connect(self.path) as db:
+                    if state(db, cid)["decision"]:
+                        continue
+                pending.append(self.launch(cid, thread))
+            if all(await asyncio.gather(*pending)):
+                return True
+            if self.coordinator.health.healthy():
+                if ready_retries:
+                    return False
+                ready_retries += 1
+                continue
+            await self.coordinator.health.wait_ready()
+            ready_retries = 0
 
     async def close(self):
         if self.batch and not self.batch.done():
@@ -195,9 +213,42 @@ class Dispatcher:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self.coordinator.health.close()
+
+    def restore_health(self):
+        with connect(self.path) as db:
+            snapshot = {
+                row["id"]: json.loads(row["record"])
+                for row in db.execute("SELECT * FROM model_health")
+            }
+        self.coordinator.health.restore(snapshot)
+        self.coordinator.health.save = self.save_health
+        if snapshot:
+            self.coordinator.health.start()
+
+    def save_health(self, snapshot: dict):
+        with connect(self.path) as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO model_health VALUES (?,?)",
+                [(key, json.dumps(value)) for key, value in snapshot.items()],
+            )
 
     def routes(self):
         router = APIRouter(prefix="/api")
+
+        @router.get("/model-health", operation_id="get_model_health")
+        def model_health():
+            """Read model availability and scheduled retry times."""
+            health = self.coordinator.health
+            return [
+                {
+                    "model": m.model,
+                    "provider": m.provider,
+                    **health.entries[health.capacity.key(m)].model_dump(),
+                    "probing": health.capacity.key(m) in health.tasks,
+                }
+                for m in self.coordinator.config.models
+            ]
 
         @router.post(
             "/claims/{claim_id}/process", status_code=202, operation_id="process_claim"

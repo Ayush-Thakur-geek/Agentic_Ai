@@ -14,6 +14,7 @@ from .service import Coordinator, configuration
 
 
 async def measure(contexts, coordinator, mode: str):
+    await coordinator.health.wait_ready()
     semaphore = asyncio.Semaphore(coordinator.config.workers)
     start = monotonic()
 
@@ -43,7 +44,9 @@ async def measure(contexts, coordinator, mode: str):
         "mode": mode,
         "queue_seconds": monotonic() - start,
         "claims": rows,
-        "requests": sum(len(r["attempts"]) for r in rows),
+        "requests": sum(
+            e["kind"] == "assessment_started" for r in rows for e in r["attempts"]
+        ),
         "rate_limit_events": sum(
             bool(e.get("rate_limited")) for r in rows for e in r["attempts"]
         ),
@@ -53,7 +56,7 @@ async def measure(contexts, coordinator, mode: str):
 async def choose(coordinator, context, event, mode):
     if mode == "selective":
         return await coordinator.select(*context, event)
-    models = coordinator.config.models
+    models = coordinator.health.healthy()
     if not models:
         raise ValueError("No models configured")
     if mode == "distributed":
@@ -99,6 +102,7 @@ async def benchmark(api, config, ids, assessor=assess):
         if runs:
             await drain_window(coordinator.capacity)
         runs.append(await measure(contexts, coordinator, mode))
+    await coordinator.health.close()
     return {"instruction_version": text["version"], "runs": runs}
 
 

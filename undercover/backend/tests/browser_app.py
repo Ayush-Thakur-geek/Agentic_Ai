@@ -42,10 +42,16 @@ async def fixture_model(_model, claim, _instructions, _wording):
     )
 
 
+async def fixture_probe(_model):
+    pass
+
+
 config = Routing(
     models=[Candidate(model="browser-fixture", rpm=100)],
     provider_rpm={"openrouter": 100},
+    unhealthy_retry_seconds=0.05,
 )
 app = create_app(
-    Path(directory.name) / "test.db", coordinator=Coordinator(config, fixture_model)
+    Path(directory.name) / "test.db",
+    coordinator=Coordinator(config, fixture_model, fixture_probe),
 )
