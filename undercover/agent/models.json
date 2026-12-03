@@ -2,29 +2,29 @@
   "models": [
     {
       "model": "nvidia/nemotron-3.5-lightning:free",
-      "rpm": 5
+      "rpm": 10
     },
     {
       "model": "google/gemma-4-26b-a4b-it:free",
-      "rpm": 5
+      "rpm": 10
     },
     {
       "model": "google/gemma-4-31b-it:free",
-      "rpm": 5
+      "rpm": 10
     },
     {
       "model": "minimaxai/minimax-m3.1-flash",
-      "rpm": 5,
+      "rpm": 10,
       "provider": "nvidia"
     },
     {
       "model": "stepfun-ai/step-5-preview",
-      "rpm": 5,
+      "rpm": 10,
       "provider": "nvidia"
     },
     {
       "model": "z-ai/glm-5.3-flash",
-      "rpm": 5,
+      "rpm": 10,
       "provider": "nvidia"
     }
   ],
