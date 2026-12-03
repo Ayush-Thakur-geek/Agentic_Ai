@@ -190,8 +190,42 @@ def test_probe_uses_provider_endpoint_without_claim_data(
         else requests[0].url.path == "/v1/chat/completions"
     )
     assert b"test-model" in requests[0].content
-    assert b"Reply with OK" in requests[0].content
+    assert b"Output exactly OK" in requests[0].content
+    assert b'"max_tokens":128' in requests[0].content
     assert requests[0].headers["authorization"] == "Bearer test-key"
+
+
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
+@pytest.mark.parametrize("finish", ["length", "stop"])
+def test_reasoning_only_probe_requires_token_truncation(monkeypatch, field, finish):
+    def respond(_request):
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            field: "Working through the prompt",
+                        },
+                        "finish_reason": finish,
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(respond)),
+    )
+    if finish == "length":
+        asyncio.run(probe(Candidate(model="reasoner", rpm=5)))
+    else:
+        with pytest.raises(ValueError, match="no text"):
+            asyncio.run(probe(Candidate(model="reasoner", rpm=5)))
 
 
 def test_new_batch_rechecks_healthy_models_and_respects_credit_cooldown():

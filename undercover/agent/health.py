@@ -42,8 +42,13 @@ async def probe(model: Candidate, timeout_seconds: float = 20) -> None:
             headers={"Authorization": f"Bearer {key}"},
             json={
                 "model": model.model,
-                "messages": [{"role": "user", "content": "Reply with OK."}],
-                "max_tokens": 32,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Output exactly OK. Do not explain.",
+                    }
+                ],
+                "max_tokens": 128,
                 "stream": False,
             },
         )
@@ -58,8 +63,14 @@ async def probe(model: Candidate, timeout_seconds: float = 20) -> None:
             raise ValueError("Probe returned no choices")
         message = choices[0].get("message")
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError("Probe returned no text")
+        if isinstance(content, str) and content.strip():
+            return
+        # A token-limited reasoning response still proves the endpoint can infer.
+        if isinstance(message, dict) and choices[0].get("finish_reason") == "length":
+            reasoning = message.get("reasoning") or message.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning.strip():
+                return
+        raise ValueError("Probe returned no text")
 
 
 def error_details(exc: Exception) -> tuple[int | None, dict, dict]:
@@ -266,12 +277,22 @@ class ModelHealth:
                 state=state,
                 checked_at=self.clock(),
                 retry_at=self.clock() + delay,
-                reason=type(exc).__name__,
+                reason=self.reason(exc),
                 generation=entry.generation + 1,
             )
         if shared or isinstance(exc, (httpx.HTTPStatusError, APIError)):
             self.capacity.throttle(model, delay, upstream=not shared)
         self.notify()
+
+    @staticmethod
+    def reason(exc: Exception) -> str:
+        status, error, _ = error_details(exc)
+        if status:
+            code = error.get("code")
+            return f"HTTP {status}" + (f" code {code}" if code else "")
+        if isinstance(exc, ValueError):
+            return str(exc) or "Invalid response"
+        return type(exc).__name__
 
     async def close(self) -> None:
         tasks = list(self.tasks.values())

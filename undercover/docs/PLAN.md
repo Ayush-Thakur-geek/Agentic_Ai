@@ -55,7 +55,9 @@ Retry unhealthy models after five minutes and models with confirmed exhausted cr
 - [x] The three added NVIDIA identifiers use the NVIDIA endpoint and credential, with a separate configured request budget. NVIDIA's model catalog recognized all three identifiers on December 3, 2026.
 - [x] npm run check passes with the health scheduler and queue recovery regressions. Network-free tests cover timeout, malformed response, temporary throttling, exhausted credit, persistence, request-budget sharing and recovery.
 
-The configured probe timeout is 20 seconds. Request caps are local operating budgets of 5 RPM per model and 10 RPM per provider. A proposed follow-up experiment is to measure daily probe consumption and recovery time before introducing a daily probe budget or increasing retry intervals after repeated failures.
+The configured probe timeout is 60 seconds. A probe accepts final text or a reasoning response explicitly truncated by the token limit, without storing that reasoning. Request caps are configurable local budgets, with 10 RPM shared per provider. A proposed follow-up experiment is to measure daily probe consumption and recovery time before introducing a daily probe budget or increasing retry intervals after repeated failures.
+
+- [x] Capacity waits reconsider recovered models; adding six models does not shorten an individual assessment's request timeout. A failed batch with healthy candidates retries its unfinished cases once, preserving their threads, and then pauses on repeated failure. Tests verify recovery and bound repeated failures.
 
 ## 5. Put the workflow in the handler's hands
 

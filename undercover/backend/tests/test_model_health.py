@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 
 import httpx
+import pytest
 
 from undercover.agent.assessment import Proposal
 from undercover.agent.routing import Candidate, Routing
@@ -113,5 +114,58 @@ def test_persisted_failure_keeps_retry_time_after_backend_restart(tmp_path: Path
         async with second.router.lifespan_context(second):
             assert replacement.health.entries["openrouter/test"].retry_at == retry
             assert replacement.health.entries["openrouter/test"].state == "unhealthy"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("persistent_failure", [False, True])
+def test_batch_retries_deadline_with_healthy_models(
+    tmp_path: Path, monkeypatch, persistent_failure
+):
+    cfg = Routing(
+        models=[Candidate(model="test", rpm=100)],
+        provider_rpm={"openrouter": 100},
+        workers=1,
+    )
+    coordinator = Coordinator(cfg)
+    calls = []
+
+    async def select(evidence, *_):
+        calls.append(evidence["claim_id"])
+        if len(calls) == 1 or persistent_failure:
+            raise TimeoutError
+        return "refer", {"reason": "Missing receipt.", "section": "11. How to claim"}
+
+    monkeypatch.setattr(coordinator, "select", select)
+    path = tmp_path / "pilot.db"
+    app = create_app(path, coordinator=coordinator)
+
+    async def check():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as api,
+        ):
+            with connect(path) as db:
+                db.execute("UPDATE claims SET status='decided' WHERE id > 'CLM-1002'")
+            await api.post("/api/queue/process")
+            thread = (await api.get("/api/claims/CLM-1001")).json()["thread_id"]
+
+            async def finished():
+                if persistent_failure:
+                    events = (await api.get("/api/claims/CLM-1001/events")).json()
+                    return sum(e["kind"] == "failed" for e in events) == 2
+                return (await api.get("/api/claims/CLM-1002")).json()[
+                    "status"
+                ] == "decided"
+
+            await eventually(finished)
+            await asyncio.sleep(0.05)
+            expected = ["CLM-1001", "CLM-1001"]
+            if not persistent_failure:
+                expected.append("CLM-1002")
+            assert calls == expected
+            assert (await api.get("/api/claims/CLM-1001")).json()["thread_id"] == thread
 
     asyncio.run(check())

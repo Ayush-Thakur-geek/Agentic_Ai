@@ -309,3 +309,67 @@ def test_upstream_429_falls_back_to_another_model_on_the_same_account():
     assert calls == ["a", "b"]
     assert coordinator.capacity.delay(cfg.models[0]) > 0
     assert coordinator.capacity.delay(cfg.models[1]) == 0
+
+
+def test_waiting_claim_switches_to_recovered_model():
+    async def check():
+        recovered = asyncio.Event()
+        calls = []
+
+        async def ping(m):
+            if m.model == "b":
+                await recovered.wait()
+
+        async def assessor(m, *_):
+            calls.append(m.model)
+            return Proposal(outcome="refer", reason="Missing receipt.", section=SECTION)
+
+        async def event(*_):
+            pass
+
+        cfg = settings()
+        cfg.models = cfg.models[:2]
+        cfg.deadline_seconds = 0.5
+        cfg.probe_timeout_seconds = 1
+        cfg.unhealthy_retry_seconds = 300
+        coordinator = Coordinator(cfg, assessor, ping)
+        await coordinator.health.wait_ready()
+        # Another claim owns a's only slot when this claim starts waiting.
+        async with coordinator.capacity.acquire(cfg.models[0]):
+            task = asyncio.create_task(
+                coordinator.select({"claim_id": "x"}, "", "## " + SECTION, event)
+            )
+            await asyncio.sleep(0.03)
+            coordinator.health.fail(cfg.models[0], TimeoutError())
+            recovered.set()
+            result = await task
+        assert result[0] == "refer"
+        assert calls == ["b"]
+        await coordinator.health.close()
+
+    asyncio.run(check())
+
+
+def test_adding_models_does_not_shorten_assessment_timeout():
+    async def check():
+        calls = []
+
+        async def assessor(m, *_):
+            calls.append(m.model)
+            await asyncio.sleep(0.15)
+            return Proposal(outcome="refer", reason="Missing receipt.", section=SECTION)
+
+        async def event(*_):
+            pass
+
+        cfg = settings()
+        cfg.models = [Candidate(model=str(i), rpm=50) for i in range(6)]
+        cfg.deadline_seconds = 0.6
+        cfg.request_timeout_seconds = 0.4
+        coordinator = Coordinator(cfg, assessor)
+        result = await coordinator.select({"claim_id": "x"}, "", "## " + SECTION, event)
+        assert result[0] == "refer"
+        assert calls == ["0"]
+        await coordinator.health.close()
+
+    asyncio.run(check())

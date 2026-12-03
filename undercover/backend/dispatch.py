@@ -187,6 +187,7 @@ class Dispatcher:
                     return
 
     async def drain_group(self, entries):
+        ready_retries = 0
         while True:
             pending = []
             for cid, thread in entries:
@@ -197,8 +198,12 @@ class Dispatcher:
             if all(await asyncio.gather(*pending)):
                 return True
             if self.coordinator.health.healthy():
-                return False
+                if ready_retries:
+                    return False
+                ready_retries += 1
+                continue
             await self.coordinator.health.wait_ready()
+            ready_retries = 0
 
     async def close(self):
         if self.batch and not self.batch.done():

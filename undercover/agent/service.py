@@ -93,11 +93,15 @@ class Coordinator:
             async with (
                 self.capacity.acquire(m),
                 asyncio.timeout(
-                    self.config.deadline_seconds / max(2, len(self.config.models))
+                    min(
+                        self.config.deadline_seconds,
+                        self.config.request_timeout_seconds,
+                    )
                 ),
             ):
                 if m not in self.health.healthy():
                     return None
+                await event("assessment_started", details.copy())
                 proposal = await self.assessor(m, evidence, instructions, wording)
             details["proposal"] = proposal.model_dump()
             result = operation(proposal, evidence, wording)
@@ -117,6 +121,17 @@ class Coordinator:
         )
         return None
 
+    async def available(self, models):
+        """Reconsider all candidates while waiting for health or request capacity."""
+        while True:
+            eligible = [m for m in models if m in self.health.healthy()]
+            ready = [m for m in eligible if self.capacity.delay(m) == 0]
+            if ready:
+                return ready[0]
+            if not eligible and not self.health.tasks:
+                raise ValueError("No healthy model can complete this claim")
+            await asyncio.sleep(0.02)
+
     async def select(self, evidence, instructions, wording, event):
         await self.health.wait_ready()
         models = sorted(
@@ -135,15 +150,8 @@ class Coordinator:
         async with asyncio.timeout(self.config.deadline_seconds):
             remaining = models.copy()
             while remaining:
-                eligible = [m for m in remaining if m in self.health.healthy()]
-                if not eligible and self.health.tasks:
-                    self.health.changed.clear()
-                    await self.health.changed.wait()
-                    continue
-                if not eligible:
-                    raise ValueError("No healthy model can complete this claim")
                 route = "initial" if len(remaining) == len(models) else "fallback"
-                m = min(eligible, key=self.capacity.delay)
+                m = await self.available(remaining)
                 remaining.remove(m)
                 result = await call(m, route)
                 if result:

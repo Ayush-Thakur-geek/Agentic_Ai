@@ -44,7 +44,9 @@ async def measure(contexts, coordinator, mode: str):
         "mode": mode,
         "queue_seconds": monotonic() - start,
         "claims": rows,
-        "requests": sum(len(r["attempts"]) for r in rows),
+        "requests": sum(
+            e["kind"] == "assessment_started" for r in rows for e in r["attempts"]
+        ),
         "rate_limit_events": sum(
             bool(e.get("rate_limited")) for r in rows for e in r["attempts"]
         ),

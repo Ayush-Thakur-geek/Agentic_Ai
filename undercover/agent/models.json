@@ -33,7 +33,7 @@
     "nvidia": 10
   },
   "deadline_seconds": 150,
-  "probe_timeout_seconds": 20,
+  "probe_timeout_seconds": 60,
   "unhealthy_retry_seconds": 300,
   "limit_retry_seconds": 18000
 }
