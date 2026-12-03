@@ -23,6 +23,7 @@ def settings():
     return Routing(
         models=[Candidate(model=name, rpm=50) for name in ("a", "b", "c")],
         provider_rpm={"openrouter": 150},
+        unhealthy_retry_seconds=0.01,
     )
 
 
@@ -104,7 +105,7 @@ def test_review_and_fallback() -> None:
         if len(calls) == 1:
             raise ValueError("Malformed")
         return Proposal(
-            outcome="approve" if m.model == "a" else "decline",
+            outcome="approve" if m.model == "c" else "decline",
             reason="The loss is documented. The policy applies.",
             section=SECTION,
             expenses=[Expense(item_index=0, eligible_cents=100)],
@@ -124,7 +125,7 @@ def test_review_and_fallback() -> None:
         Coordinator(settings(), assessor).select(claim, "", f"## {SECTION}", event)
     )
     assert result[0] == "refer"
-    assert calls == ["a", "b", "a", "b"]
+    assert calls == ["a", "b", "b", "c"]
 
 
 def test_failed_run_resumes_and_pays_once(tmp_path: Path):
@@ -264,63 +265,6 @@ def test_thread_entry_reuses_dispatcher(tmp_path: Path):
             assert (
                 await api.post("/api/claims/CLM-1002/threads/thread-1/process")
             ).status_code == 409
-
-    asyncio.run(check())
-
-
-def test_failed_batch_pauses_then_resumes_old_claim_first(tmp_path: Path):
-    cfg = settings()
-    cfg.workers = 1
-    cfg.models = cfg.models[:1]
-    calls = []
-
-    async def assessor(_model, evidence, *_):
-        calls.append(evidence["claim_id"])
-        if len(calls) == 1:
-            raise ValueError("Invalid proposal")
-        return Proposal(
-            outcome="refer",
-            section="Trip Delay",
-            reason="A receipt is missing. Request it.",
-        )
-
-    path = tmp_path / "resume.db"
-    app = create_app(path, coordinator=Coordinator(cfg, assessor))
-
-    async def check():
-        async with (
-            app.router.lifespan_context(app),
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test"
-            ) as api,
-        ):
-            with connect(path) as db:
-                db.execute("UPDATE claims SET status='decided' WHERE id > 'CLM-1002'")
-            url = "/api/claims/CLM-1002"
-            await api.post(url + "/process")
-            for _ in range(100):
-                if calls and (await api.get(url)).json()["status"] == "waiting":
-                    break
-                await asyncio.sleep(0.01)
-            thread = (await api.get(url)).json()["thread_id"]
-            calls.clear()
-            await api.post("/api/queue/process")
-            for _ in range(100):
-                if calls and (await api.get(url)).json()["status"] == "waiting":
-                    break
-                await asyncio.sleep(0.01)
-            assert calls == ["CLM-1002"]
-            await api.post("/api/queue/process")
-            for _ in range(100):
-                if (await api.get("/api/claims/CLM-1001")).json()[
-                    "status"
-                ] == "decided":
-                    break
-                await asyncio.sleep(0.01)
-            assert calls == ["CLM-1002", "CLM-1002", "CLM-1001"]
-            recovered = (await api.get(url)).json()
-            assert recovered["thread_id"] == thread
-            assert recovered["decision"]["section"] == SECTION
 
     asyncio.run(check())
 

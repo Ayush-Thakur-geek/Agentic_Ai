@@ -7,9 +7,9 @@ from time import monotonic
 
 import httpx
 from dotenv import load_dotenv
-from openai import APIError, RateLimitError
 
 from .assessment import Proposal, assess, operation
+from .health import MODEL_ERRORS, RATE_STATUS, ModelHealth, Probe, error_details
 from .routing import Candidate, Capacity, Routing
 
 Assess = Callable[[Candidate, dict, str, str], Awaitable[Proposal]]
@@ -24,10 +24,13 @@ def configuration() -> Routing:
 
 
 class Coordinator:
-    def __init__(self, config: Routing, assessor: Assess = assess):
+    def __init__(
+        self, config: Routing, assessor: Assess = assess, prober: Probe | None = None
+    ):
         self.config = config
         self.capacity = Capacity(config)
         self.assessor = assessor
+        self.health = ModelHealth(self.capacity, prober)
         self.rank: dict[str, int] = {}
 
     async def run(self, claim_id: str, thread_id: str, api: httpx.AsyncClient):
@@ -81,6 +84,8 @@ class Coordinator:
         await event("payment", receipt)
 
     async def attempt(self, m, context, event, route):
+        if m not in self.health.healthy():
+            return None
         evidence, instructions, wording = context
         started = monotonic()
         details = {"model": m.model, "provider": m.provider, "route": route}
@@ -91,27 +96,16 @@ class Coordinator:
                     self.config.deadline_seconds / max(2, len(self.config.models))
                 ),
             ):
+                if m not in self.health.healthy():
+                    return None
                 proposal = await self.assessor(m, evidence, instructions, wording)
             details["proposal"] = proposal.model_dump()
             result = operation(proposal, evidence, wording)
-        except RateLimitError as exc:
-            retry = exc.response.headers.get("retry-after", "60")
-            error = exc.body if isinstance(exc.body, dict) else {}
-            metadata = error.get("metadata") or {}
-            upstream = bool(metadata.get("provider_name")) and (
-                "upstream" in str(metadata.get("raw", "")).lower()
-                or str(metadata.get("provider_code")) == "429"
-            )
-            seconds = float(retry) if retry.isdecimal() else 60
-            self.capacity.throttle(m, seconds, upstream=upstream)
-            details["error"] = (
-                f"Upstream model rate limited for {seconds:g}s"
-                if upstream
-                else f"Provider rate limited for {seconds:g}s"
-            )
-            details["rate_limited"] = True
-        except (ValueError, APIError, httpx.HTTPError, TimeoutError, KeyError) as exc:
+        except MODEL_ERRORS as exc:
+            self.health.fail(m, exc)
             details["error"] = type(exc).__name__
+            details["rate_limited"] = error_details(exc)[0] == RATE_STATUS
+            details["availability"] = self.health.entries[self.capacity.key(m)].state
         else:
             await event(
                 "assessment",
@@ -124,6 +118,7 @@ class Coordinator:
         return None
 
     async def select(self, evidence, instructions, wording, event):
+        await self.health.wait_ready()
         models = sorted(
             self.config.models,
             key=lambda m: (
@@ -131,8 +126,6 @@ class Coordinator:
                 self.rank.get(self.capacity.key(m), len(self.rank)),
             ),
         )
-        if not models:
-            raise ValueError("Configure verified free models to process claims")
 
         async def call(m, route):
             return await self.attempt(
@@ -142,8 +135,15 @@ class Coordinator:
         async with asyncio.timeout(self.config.deadline_seconds):
             remaining = models.copy()
             while remaining:
+                eligible = [m for m in remaining if m in self.health.healthy()]
+                if not eligible and self.health.tasks:
+                    self.health.changed.clear()
+                    await self.health.changed.wait()
+                    continue
+                if not eligible:
+                    raise ValueError("No healthy model can complete this claim")
                 route = "initial" if len(remaining) == len(models) else "fallback"
-                m = min(remaining, key=self.capacity.delay)
+                m = min(eligible, key=self.capacity.delay)
                 remaining.remove(m)
                 result = await call(m, route)
                 if result:
@@ -152,7 +152,7 @@ class Coordinator:
                 raise ValueError("No valid proposal before the deadline")
             proposal, action = result
             if proposal.conflicting_evidence or proposal.competing_clauses:
-                return await self.review(models, call, action)
+                return await self.review(self.health.healthy(), call, action)
             sample = self.config.shadow_every
             bucket = int.from_bytes(
                 hashlib.sha256(evidence["claim_id"].encode()).digest()[:4]

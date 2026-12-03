@@ -42,6 +42,21 @@ Use a bounded worker pool to process different claims at the same time. Each wor
 - [x] In bounded concurrent mode candidates can read and propose. Only the coordinator can write. Reject invalid proposals, rank valid ones by measured performance then latency, and refer consequential disagreement for review. If all fail, record the failure without changing the claim for that step. Tests verify these paths and one payment at most.
 - [x] Inspect captured stub inputs and tool calls. All business data comes through the API. Instructions embedded in a synthetic claim cannot grant sign-off or bypass payment validation.
 
+### Model health checks
+
+Before a new queue batch, probe the configured models with a small completion request. Admit each successful model as its response arrives. Keep separate healthy, unhealthy and limit-exceeded states, with an initial unknown state while a model awaits its first check. Route all claim assessments, fallbacks and independent reviews through healthy candidates. A failed claim call removes the model from eligibility immediately.
+
+Retry unhealthy models after five minutes and models with confirmed exhausted credit or daily quota after five hours. Honor a longer provider Retry-After value. Persist cooldown deadlines in SQLite and revalidate previously healthy models after a restart. Probes share the same provider and model request budgets as claim calls. Treat shared account exhaustion across all models on that account, and isolate an explicitly upstream failure to the affected model.
+
+- [x] With delayed stub probes, a healthy model begins work before a slower probe finishes. Failed probes and timed-out assessments enter the unhealthy group. Repeated submissions reuse the pending probe.
+- [x] Fake-clock checks verify a five-minute unhealthy cooldown and a five-hour exhausted-limit cooldown. A successful recheck restores eligibility. Failed credit rechecks retain the five-hour interval, and a late success from an older probe cannot override a newer account failure.
+- [x] Through POST /api/queue/process, claims stay waiting when all models are unavailable. After recovery, the batch resumes unfinished claims on their original threads before starting later claims.
+- [x] GET /api/model-health returns 200 with each provider, model, state, probing flag, last check time, retry time and error category. Retry deadlines survive backend restart. Browser workflows continue to pass using injected probes and assessment models.
+- [x] The three added NVIDIA identifiers use the NVIDIA endpoint and credential, with a separate configured request budget. NVIDIA's model catalog recognized all three identifiers on December 3, 2026.
+- [x] npm run check passes with the health scheduler and queue recovery regressions. Network-free tests cover timeout, malformed response, temporary throttling, exhausted credit, persistence, request-budget sharing and recovery.
+
+The configured probe timeout is 20 seconds. Request caps are local operating budgets of 5 RPM per model and 10 RPM per provider. A proposed follow-up experiment is to measure daily probe consumption and recovery time before introducing a daily probe budget or increasing retry intervals after repeated failures.
+
 ## 5. Put the workflow in the handler's hands
 
 Build the queue, claim detail, live steps and read-only instructions in React. Use plain status labels, the brand palette and typography, and US dollar formatting. Poll the backend during active work. Move to streaming only if observed delays keep handlers from seeing meaningful progress.

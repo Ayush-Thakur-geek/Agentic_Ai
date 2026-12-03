@@ -1,9 +1,39 @@
 {
   "models": [
-    {"model":"nvidia/nemotron-3.5-lightning:free","rpm":5},
-    {"model":"google/gemma-4-26b-a4b-it:free","rpm":5},
-    {"model":"google/gemma-4-31b-it:free","rpm":5}
+    {
+      "model": "nvidia/nemotron-3.5-lightning:free",
+      "rpm": 5
+    },
+    {
+      "model": "google/gemma-4-26b-a4b-it:free",
+      "rpm": 5
+    },
+    {
+      "model": "google/gemma-4-31b-it:free",
+      "rpm": 5
+    },
+    {
+      "model": "minimaxai/minimax-m3.1-flash",
+      "rpm": 5,
+      "provider": "nvidia"
+    },
+    {
+      "model": "stepfun-ai/step-5-preview",
+      "rpm": 5,
+      "provider": "nvidia"
+    },
+    {
+      "model": "z-ai/glm-5.3-flash",
+      "rpm": 5,
+      "provider": "nvidia"
+    }
   ],
-  "provider_rpm":{"openrouter":10},
-  "deadline_seconds":150
+  "provider_rpm": {
+    "openrouter": 10,
+    "nvidia": 10
+  },
+  "deadline_seconds": 150,
+  "probe_timeout_seconds": 20,
+  "unhealthy_retry_seconds": 300,
+  "limit_retry_seconds": 18000
 }

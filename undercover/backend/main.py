@@ -23,6 +23,7 @@ def create_app(
             setup(db)
             setup_events(db)
             recover_interrupted(db)
+        dispatcher.restore_health()
         yield
         await dispatcher.close()
 

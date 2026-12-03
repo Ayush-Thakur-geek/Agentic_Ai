@@ -21,6 +21,9 @@ class Routing(BaseModel):
     workers: int = Field(default=3, ge=1)
     deadline_seconds: float = Field(default=60, gt=0)
     shadow_every: int = Field(default=0, ge=0)
+    probe_timeout_seconds: float = Field(default=20, gt=0)
+    unhealthy_retry_seconds: float = Field(default=300, gt=0)
+    limit_retry_seconds: float = Field(default=18000, gt=0)
 
 
 class Capacity:
